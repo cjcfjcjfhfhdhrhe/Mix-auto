@@ -1,122 +1,185 @@
-import asyncio
-import logging
-import aiosqlite
 from telethon import TelegramClient, events
 from telethon.tl.types import ReplyKeyboardMarkup, KeyboardButtonRow, KeyboardButton
+from telethon.tl.custom import Button
+import asyncio
+import os
+import glob
+import logging
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
 API_ID = 2040
 API_HASH = "b18441a1ff607e10a989891a5462e627"
-BOT_TOKEN = "8985271005:AAELoWXeTJPJvrmQNH-hUUTD1mlehLaudXY"
-ADMIN_ID = 7673430882
+BOT_TOKEN = "8985271005:AAH82tnFSk65QgOF6k6tZaokqmN6-H1Usjg"
 
-DB_FILE = "cisauto.db"
+client = TelegramClient('bot_session', API_ID, API_HASH)
 
-async def init_db():
-    async with aiosqlite.connect(DB_FILE) as db:
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                user_id INTEGER PRIMARY KEY,
-                username TEXT,
-                balance INTEGER DEFAULT 0
-            )
-        """)
-        await db.commit()
+user_states = {}
 
-def get_main_menu(is_admin=False):
-    rows = [
-        KeyboardButtonRow([KeyboardButton(text="👤 Профили"), KeyboardButton(text="⚡ Рассылка")]),
-        KeyboardButtonRow([KeyboardButton(text="💬 Сообщения"), KeyboardButton(text="👥 Группы")]),
-        KeyboardButtonRow([KeyboardButton(text="🤖 Создать своего бота"), KeyboardButton(text="⚙️ Настройки")]),
-        KeyboardButtonRow([KeyboardButton(text="💎 Подписка"), KeyboardButton(text="❓ Поддержка")]),
-    ]
-    if is_admin:
-        rows.append(KeyboardButtonRow([KeyboardButton(text="🛠 Админ-панель")]))
-    return ReplyKeyboardMarkup(rows=rows, resize=True)
+def get_main_menu():
+    return ReplyKeyboardMarkup(
+        rows=[
+            KeyboardButtonRow([KeyboardButton(text="👤 Профили"), KeyboardButton(text="⚡ Рассылка")]),
+            KeyboardButtonRow([KeyboardButton(text="💬 Сообщения"), KeyboardButton(text="👥 Группы")]),
+            KeyboardButtonRow([KeyboardButton(text="📊 Статистика"), KeyboardButton(text="⚙️ Настройки")]),
+            KeyboardButtonRow([KeyboardButton(text="💎 Подписка"), KeyboardButton(text="❓ Поддержка")]),
+        ],
+        resize=True
+    )
 
-def setup_handlers(client):
+@client.on(events.NewMessage(pattern=lambda e: e.raw_text == '/start'))
+async def start(event):
+    await event.respond(
+        "👋 Добро пожаловать в AutoGram | Авторассылка!\nВыберите нужный пункт меню:",
+        buttons=get_main_menu()
+    )
 
-    @client.on(events.NewMessage(incoming=True, pattern='/start'))
-    async def start_handler(event):
-        user_id = event.sender_id
-        username = event.sender.username or "NoUsername"
-        
-        async with aiosqlite.connect(DB_FILE) as db:
-            await db.execute(
-                "INSERT OR IGNORE INTO users (user_id, username) VALUES (?, ?)", 
-                (user_id, username)
-            )
-            await db.commit()
+@client.on(events.NewMessage(pattern=lambda e: e.raw_text == '👤 Профили'))
+async def profiles_menu(event):
+    user_id = event.sender_id
+    
+    session_files = glob.glob(f"session_{user_id}_*.session")
+    
+    text = "👤 **Управление профилями (аккаунтами):**\n\n"
+    inline_buttons = []
+    
+    if session_files:
+        text += "Подключенные аккаунты:\n"
+        for sf in session_files:
+            phone_num = sf.replace(f"session_{user_id}_", "").replace(".session", "")
+            inline_buttons.append([Button.inline(f"📱 {phone_num} (Активен)", data=f"sel_{phone_num}".encode())])
+    else:
+        text += "У вас пока не добавлено ни одного аккаунта.\n"
 
-        is_admin = (user_id == ADMIN_ID)
-        await event.respond(
-            "🤖 **Добро пожаловать в CisAuto!**\n"
-            "Профессиональная система автоматизации и управления ботами.",
-            buttons=get_main_menu(is_admin)
-        )
+    inline_buttons.append([Button.inline("➕ Добавить еще аккаунт", b"add_phone")])
+    inline_buttons.append([Button.inline("⬅️ Назад в меню", b"back_to_menu")])
 
-    @client.on(events.NewMessage(incoming=True, pattern='👤 Профили'))
-    async def profiles_handler(event):
-        await event.respond("👤 **Управление профилями**\nЗдесь вы можете настраивать аккаунты и сессии для работы.", buttons=get_main_menu(event.sender_id == ADMIN_ID))
+    await event.respond(text, buttons=inline_buttons)
 
-    @client.on(events.NewMessage(incoming=True, pattern='⚡ Рассылка'))
-    async def broadcast_handler(event):
-        await event.respond("⚡ **Модуль рассылки**\nВыберите тип рассылки или настройте новую кампанию.", buttons=get_main_menu(event.sender_id == ADMIN_ID))
+@client.on(events.CallbackQuery(data=b'add_phone'))
+async def add_phone_cb(event):
+    user_id = event.sender_id
+    user_states[user_id] = {'step': 'waiting_phone'}
+    await event.edit("📱 Введите номер нового аккаунта в международном формате (например, `+79991234567`):")
 
-    @client.on(events.NewMessage(incoming=True, pattern='💬 Сообщения'))
-    async def messages_handler(event):
-        await event.respond("💬 **Управление текстом рассылки**\nНастройте шаблоны сообщений для отправки.", buttons=get_main_menu(event.sender_id == ADMIN_ID))
+@client.on(events.CallbackQuery(data=b'back_to_menu'))
+async def back_menu_cb(event):
+    await event.edit("Главное меню:")
+    await event.respond("Выберите нужный пункт:", buttons=get_main_menu())
 
-    @client.on(events.NewMessage(incoming=True, pattern='👥 Группы'))
-    async def groups_handler(event):
-        await event.respond("👥 **Управление группами**\nСписок активных чатов и целевых групп.", buttons=get_main_menu(event.sender_id == ADMIN_ID))
+@client.on(events.CallbackQuery(pattern=b'sel_'))
+async def select_profile_cb(event):
+    phone = event.data.decode().replace("sel_", "")
+    await event.edit(f"✅ Аккаунт **{phone}** выбран для работы и рассылок!")
 
-    @client.on(events.NewMessage(incoming=True, pattern='🤖 Создать своего бота'))
-    async def create_bot_handler(event):
-        await event.respond(
-            "⚠️ **Создание своего бота**\n\n"
-            "Бесплатно создать собственного бота нельзя. Эта услуга предоставляется только на платной основе и стоит **25 звёзд** (Telegram Stars).\n\n"
-            "Для заказа напишите администратору: **@cisq2**",
-            buttons=get_main_menu(event.sender_id == ADMIN_ID)
-        )
+@client.on(events.NewMessage(pattern=lambda e: e.raw_text == '👥 Группы'))
+async def groups_menu(event):
+    user_id = event.sender_id
+    session_files = glob.glob(f"session_{user_id}_*.session")
+    
+    if not session_files:
+        await event.respond("⚠️ Сначала добавьте хотя бы один аккаунт через раздел **«👤 Профили»**!", buttons=get_main_menu())
+        return
 
-    @client.on(events.NewMessage(incoming=True, pattern='⚙️ Настройки'))
-    async def settings_handler(event):
-        await event.respond("⚙️ **Системные настройки**\nКонфигурация параметров работы бота.", buttons=get_main_menu(event.sender_id == ADMIN_ID))
+    await event.respond("🔍 Анализирую чаты с подключенных аккаунтов... Пожалуйста, подождите.")
 
-    @client.on(events.NewMessage(incoming=True, pattern='💎 Подписка'))
-    async def subscription_handler(event):
-        await event.respond("💎 **Меню подписки PREMIUM**\nПолучите доступ ко всем расширенным функциям без ограничений.", buttons=get_main_menu(event.sender_id == ADMIN_ID))
+    try:
+        all_groups = set()
+        for sf in session_files:
+            session_name = sf.replace(".session", "")
+            user_client = TelegramClient(session_name, API_ID, API_HASH)
+            await user_client.connect()
+            
+            if await user_client.is_user_authorized():
+                async for dialog in user_client.iter_dialogs():
+                    if dialog.is_group or dialog.is_channel:
+                        entity = dialog.entity
+                        if hasattr(entity, 'megagroup') and entity.megagroup or dialog.is_group:
+                            all_groups.add(dialog.title)
+            await user_client.disconnect()
 
-    @client.on(events.NewMessage(incoming=True, pattern='❓ Поддержка'))
-    async def support_handler(event):
-        await event.respond("❓ По всем вопросам обращайтесь к администратору: **@cisq2**", buttons=get_main_menu(event.sender_id == ADMIN_ID))
-
-    @client.on(events.NewMessage(incoming=True, pattern='🛠 Админ-панель'))
-    async def admin_panel_handler(event):
-        if event.sender_id == ADMIN_ID:
-            async with aiosqlite.connect(DB_FILE) as db:
-                async with db.execute("SELECT COUNT(*) FROM users") as cursor:
-                    row = await cursor.fetchone()
-                    total_users = row[0] if row else 0
-
-            await event.respond(
-                f"🛠 **Панель администратора CisAuto**\n\n"
-                f"• Статус: Активен\n"
-                f"• Всего пользователей в базе: `{total_users}`",
-                buttons=get_main_menu(is_admin=True)
-            )
+        if all_groups:
+            text = "📋 **Найденные группы для рассылки (со всех аккаунтов):**\n\n" + "\n".join([f"• {g}" for g in list(all_groups)[:30]])
         else:
-            await event.respond("⛔ У вас нет прав администратора.")
+            text = "📋 На подключенных аккаунтах не найдено групп."
+
+        await event.respond(text, buttons=get_main_menu())
+
+    except Exception as e:
+        await event.respond(f"❌ Ошибка при сканировании: {e}", buttons=get_main_menu())
+
+@client.on(events.NewMessage(pattern=lambda e: e.raw_text == '⚙️ Настройки'))
+async def settings_menu(event):
+    await event.respond("⚙️ Настройки интервала рассылки.", buttons=get_main_menu())
+
+@client.on(events.NewMessage(pattern=lambda e: e.raw_text == '⚡ Рассылка'))
+async def mailing_menu(event):
+    await event.respond("⚡ Меню управления рассылкой.", buttons=get_main_menu())
+
+@client.on(events.NewMessage)
+async def handle_auth_steps(event):
+    if event.is_private and event.raw_text:
+        user_id = event.sender_id
+        state = user_states.get(user_id, {}).get('step')
+
+        if state == 'waiting_phone':
+            phone = event.raw_text.strip()
+            user_states[user_id]['phone'] = phone
+            
+            session_name = f"session_{user_id}_{phone}"
+            user_client = TelegramClient(session_name, API_ID, API_HASH)
+            await user_client.connect()
+            
+            try:
+                sent = await user_client.send_code_request(phone)
+                user_states[user_id]['client'] = user_client
+                user_states[user_id]['phone_code_hash'] = sent.phone_code_hash
+                user_states[user_id]['step'] = 'waiting_code'
+                await event.respond("✅ Код отправлен в Telegram этого аккаунта!\nВведите полученный код подтверждения:")
+            except Exception as e:
+                await event.respond(f"❌ Ошибка отправки кода: {e}\nПопробуйте снова через раздел «Профили».")
+                user_states.pop(user_id, None)
+
+        elif state == 'waiting_code':
+            code = event.raw_text.strip()
+            phone = user_states[user_id]['phone']
+            code_hash = user_states[user_id]['phone_code_hash']
+            user_client = user_states[user_id]['client']
+            
+            try:
+                await user_client.sign_in(phone=phone, code=code, phone_code_hash=code_hash)
+                await user_client.disconnect()
+                user_states.pop(user_id, None)
+                await event.respond(f"🎉 **Аккаунт {phone} успешно добавлен!** Теперь вы можете добавить еще один или перейти к рассылке.", buttons=get_main_menu())
+            except Exception as e:
+                if "A password is required" in str(e):
+                    user_states[user_id]['step'] = 'waiting_password'
+                    await event.respond("🔒 Требуется двухэтапная аутентификация (облачный пароль). Введите пароль:")
+                else:
+                    await event.respond(f"❌ Ошибка авторизации: {e}\nПопробуйте начать заново.")
+                    await user_client.disconnect()
+                    user_states.pop(user_id, None)
+
+        elif state == 'waiting_password':
+            password = event.raw_text.strip()
+            phone = user_states[user_id]['phone']
+            user_client = user_states[user_id]['client']
+            
+            try:
+                await user_client.sign_in(password=password)
+                await user_client.disconnect()
+                user_states.pop(user_id, None)
+                await event.respond(f"🎉 **Аккаунт {phone} успешно добавлен (с учетом 2FA)!**", buttons=get_main_menu())
+            except Exception as e:
+                await event.respond(f"❌ Неверный пароль: {e}\nПопробуйте заново через меню «Профили».")
+                await user_client.disconnect()
+                user_states.pop(user_id, None)
 
 async def main():
-    await init_db()
-    client = TelegramClient("cisauto_full_session", API_ID, API_HASH)
     await client.start(bot_token=BOT_TOKEN)
-    setup_handlers(client)
-    logging.info("Полнофункциональный бот CisAuto успешно запущен!")
+    logging.info("Бот AutoGram успешно запущен!")
     await client.run_until_disconnected()
 
 if __name__ == '__main__':
     asyncio.run(main())
+    
